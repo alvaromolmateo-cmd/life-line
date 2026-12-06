@@ -8,7 +8,7 @@ import { uid } from './ui.js';
 import { isKey, isTime, weekStart, todayKey, addDays, fmtWeekRange, fmtLong } from './dates.js';
 
 const STORAGE_KEY = 'lifeline:data';
-export const DATA_VERSION = 6;
+export const DATA_VERSION = 7;
 
 export const TASK_STATUSES = ['pending', 'doing', 'done'];
 export const TASK_STATUS_LABEL = { pending: 'Pendiente', doing: 'En curso', done: 'Hecha' };
@@ -20,9 +20,22 @@ const PRIORITY_RANK = { high: 0, normal: 1, low: 2 };
 export const PROJECT_STATUSES = ['active', 'paused', 'done'];
 export const PROJECT_STATUS_LABEL = { active: 'Activo', paused: 'En pausa', done: 'Terminado' };
 
-export const EVENT_TYPES = ['event', 'appointment', 'exam', 'delivery', 'date'];
-export const EVENT_TYPE_LABEL = { event: 'Evento', appointment: 'Cita', exam: 'Examen', delivery: 'Entrega', date: 'Fecha importante' };
-export const EVENT_TYPE_COLOR = { event: 'indigo', appointment: 'teal', exam: 'coral', delivery: 'amber', date: 'pink' };
+// Tipos de evento. Cada persona los pone, los quita y los cambia desde Ajustes. Además del nombre y del
+// color, cada tipo decide qué tarea crea cada evento suyo (ver «Eventos con tarea» más abajo):
+// - `none`: ninguna. El evento solo marca el día.
+// - `self`: el propio evento es una tarea, la que se marca como hecha. Como una entrega.
+// - `prep`: una tarea para prepararlo, cuyo título empieza por `prefix`. Como estudiar un examen.
+export const TASK_MODES = ['none', 'self', 'prep'];
+
+// Los de siempre: quien empieza, o viene de antes de la versión 7 de los datos, parte de estos.
+// Conservan sus identificadores, que son los que ya guardaban los eventos en `type`.
+const DEFAULT_EVENT_TYPES = [
+  { id: 'event', name: 'Evento', color: 'indigo', task: 'none' },
+  { id: 'appointment', name: 'Cita', color: 'teal', task: 'none' },
+  { id: 'exam', name: 'Examen', color: 'coral', task: 'prep', prefix: 'Estudiar:' },
+  { id: 'delivery', name: 'Entrega', color: 'amber', task: 'self', doneLabel: 'Entregada', lateLabel: 'Sin entregar' },
+  { id: 'date', name: 'Fecha importante', color: 'pink', task: 'none' },
+];
 
 export const ENTRY_KINDS = ['note', 'idea', 'progress'];
 export const ENTRY_KIND_LABEL = { note: 'Nota', idea: 'Idea', progress: 'Avance' };
@@ -70,6 +83,7 @@ export function defaultState() {
     version: DATA_VERSION,
     createdAt: new Date().toISOString(),
     categories: DEFAULT_CATEGORIES.map(([id, name, color], order) => ({ id, name, color, order })),
+    eventTypes: DEFAULT_EVENT_TYPES.map(normEventType),
     inbox: [],
     tasks: [],
     projects: [],
@@ -95,12 +109,41 @@ const cleanTags = (v) => {
   return [...new Set(list.map((t) => str(t).trim().replace(/^#+/, '')).filter(Boolean))];
 };
 
+// Tipos de evento en el orden que elige cada persona. El primero es el que se propone al crear un evento
+// y el que toma un evento cuyo tipo no existe.
+const sortedTypes = (st) => st.eventTypes.slice().sort((a, b) => a.order - b.order);
+// Por si faltaran todos, que no debería pasar: siempre queda al menos uno.
+const NO_TYPE = { id: '', name: 'Evento', color: 'indigo', task: 'none', prefix: '', doneLabel: 'Hecho', lateLabel: 'Sin hacer' };
+const typeIn = (st, id) => st.eventTypes.find((t) => t.id === id) || sortedTypes(st)[0] || NO_TYPE;
+// Qué tarea le toca a un evento según su tipo: `none`, `self` o `prep`.
+const modeOf = (st, ev) => typeIn(st, ev.type).task;
+
 const refsOf = (st) => ({
   cats: new Set(st.categories.map((c) => c.id)),
   projects: new Set(st.projects.map((p) => p.id)),
   tasks: new Set((Array.isArray(st.tasks) ? st.tasks : []).filter(Boolean).map((t) => t.id)),
   events: new Set((Array.isArray(st.events) ? st.events : []).filter(Boolean).map((e) => e.id)),
+  types: new Map(st.eventTypes.map((t) => [t.id, t])),
+  defaultType: sortedTypes(st)[0]?.id || '',
 });
+
+// Cada tipo guarda el principio del título y las dos palabras aunque no los use, para que no se pierdan
+// si se cambia lo que crea y luego se vuelve atrás.
+function normEventType(t, i) {
+  return {
+    ...t,
+    id: str(t.id) || uid(),
+    name: str(t.name).trim() || 'Evento',
+    color: oneOf(t.color, COLORS, 'indigo'),
+    order: Number.isFinite(t.order) ? t.order : i,
+    task: oneOf(t.task, TASK_MODES, 'none'),
+    // `prep`: el título de la tarea es este principio y el del evento («Estudiar: Historia»).
+    prefix: str(t.prefix).trim(),
+    // `self`: cómo se ve el evento cuando su tarea está hecha y cuando pasó el día sin hacerla.
+    doneLabel: str(t.doneLabel).trim() || 'Hecho',
+    lateLabel: str(t.lateLabel).trim() || 'Sin hacer',
+  };
+}
 
 function normCategory(c, i) {
   return {
@@ -191,14 +234,13 @@ const byDueAsBefore = (a, b) => (a.due || '9999').localeCompare(b.due || '9999')
   || PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority]
   || a.createdAt.localeCompare(b.createdAt);
 
-// Las entregas y los exámenes van unidos a una tarea (`taskId`). La de una entrega es la propia entrega,
-// la que se marca como hecha; la de un examen es estudiarlo. Ver «Entregas» y «Exámenes» más abajo.
-const LINKED_TYPES = ['delivery', 'exam'];
-
+// Un evento cuyo tipo crea tarea va unido a ella por `taskId`: la que es el propio evento (`self`) o la
+// de prepararlo (`prep`). Ver «Eventos con tarea» más abajo.
 function normEvent(e, refs) {
   const start = cleanTime(e.start);
   const end = start ? cleanTime(e.end) : '';
-  const type = oneOf(e.type, EVENT_TYPES, 'event');
+  const type = refs.types.has(e.type) ? e.type : refs.defaultType;
+  const mode = refs.types.get(type)?.task || 'none';
   // `done` y `doneAt` eran la marca de la versión 1.1, cuando la entrega se marcaba en el propio evento.
   const { done: _done, doneAt: _doneAt, ...rest } = e;
   return {
@@ -206,7 +248,7 @@ function normEvent(e, refs) {
     id: str(e.id) || uid(),
     title: str(e.title).trim() || 'Evento',
     type,
-    taskId: LINKED_TYPES.includes(type) && refs.tasks.has(e.taskId) ? e.taskId : '',
+    taskId: mode !== 'none' && refs.tasks.has(e.taskId) ? e.taskId : '',
     date: cleanKey(e.date),
     start,
     end: end && end > start ? end : '',
@@ -274,11 +316,14 @@ function normDashboard(list) {
   return out;
 }
 
-// ---------- Entregas ----------
-// Una entrega es un evento del calendario y a la vez una tarea: el evento marca la fecha límite y la
-// tarea es la que se marca como hecha, aparece en Tareas, cuenta en su proyecto y puede ir a un sprint.
-// Comparten título, notas, categoría, proyecto y fecha: la fecha del evento es la fecha límite de la
-// tarea. Se cambie desde donde se cambie, el otro lado se pone igual.
+// ---------- Eventos con tarea ----------
+// Lo decide el tipo del evento. Una tarea va unida, como mucho, a un evento.
+//
+// El propio evento (`self`), como una entrega: es un evento del calendario y a la vez una tarea. El
+// evento marca la fecha límite y la tarea es la que se marca como hecha, aparece en Tareas, cuenta en su
+// proyecto y puede ir a un sprint. Comparten título, notas, categoría, proyecto y fecha: la fecha del
+// evento es la fecha límite de la tarea. Se cambie desde donde se cambie, el otro lado se pone igual.
+// Borrar uno borra el otro.
 const SHARED = ['title', 'notes', 'categoryId', 'projectId'];
 
 function copyToTask(task, ev) {
@@ -293,10 +338,10 @@ function copyToEvent(ev, task) {
   else task.due = ev.date;
 }
 
-const deliveryOfTask = (st, taskId) => st.events.find((e) => e.type === 'delivery' && e.taskId === taskId) || null;
+const selfEventOf = (st, taskId) => st.events.find((e) => e.taskId === taskId && modeOf(st, e) === 'self') || null;
 
-// Crea la tarea de una entrega que aún no la tiene. `legacy` es el evento tal como estaba guardado.
-function newDeliveryTask(st, ev, legacy = {}) {
+// La tarea que es el propio evento. `legacy` es el evento tal como estaba guardado.
+function newSelfTask(st, ev, legacy = {}) {
   const delivered = legacy.done === true;
   const task = normTask({
     id: uid(),
@@ -310,14 +355,14 @@ function newDeliveryTask(st, ev, legacy = {}) {
   return task;
 }
 
-// Al cargar o importar: cada entrega queda unida a una sola tarea. Si ya existía una tarea con el
-// mismo título y esa fecha límite (la que se creaba a mano antes de la versión 5), se une a ella en
-// lugar de crear otra, y lo que solo tuviera la tarea pasa también al evento.
-function linkAllDeliveries(st, legacyById) {
+// Versión 5 – Cada entrega que ya existía queda unida a una sola tarea. Si había una tarea con el mismo
+// título y esa fecha límite (la que se creaba a mano antes), se une a ella en lugar de crear otra, y lo
+// que solo tuviera la tarea pasa también al evento.
+function linkLegacyDeliveries(st, legacyById) {
   const used = new Set();
   const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
   for (const ev of st.events) {
-    if (ev.type !== 'delivery') continue;
+    if (modeOf(st, ev) !== 'self') continue;
     if (used.has(ev.taskId)) ev.taskId = '';
     let task = ev.taskId ? st.tasks.find((t) => t.id === ev.taskId) : null;
     if (!task) {
@@ -325,28 +370,27 @@ function linkAllDeliveries(st, legacyById) {
         && !st.events.some((o) => o.taskId === t.id)) || null;
       if (task) for (const k of ['notes', 'categoryId', 'projectId']) if (!ev[k]) ev[k] = task[k];
     }
-    if (!task) task = newDeliveryTask(st, ev, legacyById.get(ev.id));
+    if (!task) task = newSelfTask(st, ev, legacyById.get(ev.id));
     ev.taskId = task.id;
     copyToTask(task, ev);
     used.add(task.id);
   }
 }
 
-// ---------- Exámenes ----------
-// Cada examen crea una tarea para estudiarlo, con el día del examen como fecha límite. Al contrario que
-// en las entregas, examen y tarea son dos cosas: hacer la tarea no tacha el examen y lo que se cambie en
-// la tarea no pasa al examen. Del examen a la tarea pasan el título, la fecha, la categoría y el
-// proyecto, pero solo mientras la tarea los tenga como el examen: si se cambian en ella, se respetan.
-// La fecha límite nunca pasa del día del examen.
-export const studyTitle = (title) => `Estudiar: ${title}`;
+// Una tarea para prepararlo (`prep`), como estudiar un examen: nace con el día del evento como fecha
+// límite. Aquí evento y tarea son dos cosas: hacer la tarea no cambia el evento y lo que se cambie en la
+// tarea no pasa al evento. Del evento a la tarea pasan el título, la fecha, la categoría y el proyecto,
+// pero solo mientras la tarea los tenga como el evento: si se cambian en ella, se respetan. La fecha
+// límite nunca pasa del día del evento. Borrar el evento borra su tarea; borrar la tarea deja el evento.
+export const prepTitle = (prefix, title) => (prefix ? `${prefix} ${title}` : title);
 
-const examOfTask = (st, taskId) => st.events.find((e) => e.type === 'exam' && e.taskId === taskId) || null;
+const prepEventOf = (st, taskId) => st.events.find((e) => e.taskId === taskId && modeOf(st, e) === 'prep') || null;
 
-function newStudyTask(st, ev) {
+function newPrepTask(st, ev) {
   const cat = st.categories.find((c) => c.id === ev.categoryId);
   const task = normTask({
     id: uid(),
-    title: studyTitle(ev.title),
+    title: prepTitle(typeIn(st, ev.type).prefix, ev.title),
     due: ev.date,
     categoryId: ev.categoryId,
     projectId: ev.projectId,
@@ -356,14 +400,14 @@ function newStudyTask(st, ev) {
     createdAt: now(),
   }, refsOf(st));
   st.tasks.push(task);
-  ev.taskId = task.id;
-  log(st, 'created', 'task', task);
   return task;
 }
 
-// Lleva a la tarea lo que ha cambiado en el examen. `before` es el examen tal como estaba.
-function followExam(st, task, before, ev) {
-  if (task.title === studyTitle(before.title)) task.title = studyTitle(ev.title);
+// Lleva a la tarea lo que ha cambiado en el evento. `before` es el evento tal como estaba y `prefixBefore`,
+// el principio del título que le tocaba entonces: el tipo ha podido cambiar o cambiar de principio.
+function followEvent(st, task, before, ev, prefixBefore) {
+  const prefix = typeIn(st, ev.type).prefix;
+  if (task.title === prepTitle(prefixBefore, before.title)) task.title = prepTitle(prefix, ev.title);
   if (task.categoryId === before.categoryId) task.categoryId = ev.categoryId;
   if (task.projectId === before.projectId && task.projectId !== ev.projectId) {
     task.projectId = ev.projectId;
@@ -372,13 +416,40 @@ function followExam(st, task, before, ev) {
   if (task.due === before.date || task.due > ev.date) task.due = ev.date;
 }
 
-// Una tarea va unida, como mucho, a un evento. Las entregas ya se han repasado y tienen preferencia.
-function checkExamLinks(st) {
-  const taken = new Set(st.events.filter((e) => e.type === 'delivery').map((e) => e.taskId));
-  for (const ev of st.events) {
-    if (ev.type !== 'exam' || !ev.taskId) continue;
-    if (taken.has(ev.taskId)) ev.taskId = '';
-    else taken.add(ev.taskId);
+// Crea y une la tarea que le toca a un evento según su tipo. Sin tarea en su tipo, no hace nada.
+function attachTask(st, ev) {
+  const mode = modeOf(st, ev);
+  if (mode === 'none') return null;
+  const task = mode === 'self' ? newSelfTask(st, ev) : newPrepTask(st, ev);
+  ev.taskId = task.id;
+  log(st, 'created', 'task', task);
+  return task;
+}
+
+// Al cargar o importar. Si dos eventos reclaman la misma tarea, se la queda el que es la tarea por sí
+// mismo y, entre iguales, el primero. El evento que es una tarea y la suya se ponen iguales.
+function checkLinks(st) {
+  const isSelf = (e) => modeOf(st, e) === 'self';
+  const linked = st.events.filter((e) => e.taskId);
+  const taken = new Set();
+  for (const ev of [...linked.filter(isSelf), ...linked.filter((e) => !isSelf(e))]) {
+    if (taken.has(ev.taskId)) { ev.taskId = ''; continue; }
+    taken.add(ev.taskId);
+    const task = st.tasks.find((t) => t.id === ev.taskId);
+    if (!task) ev.taskId = '';
+    else if (isSelf(ev)) copyToTask(task, ev);
+  }
+}
+
+// El tipo de unos eventos pasa de `from` a `to` (se ha editado o se ha cambiado por otro). Si crea otra
+// clase de tarea, sueltan la que tenían, que se queda como una tarea más, y no se les crea otra: se crea
+// desde la ficha de cada uno si se quiere. Si crea la misma, la conservan y la de prepararlos cambia de
+// principio de título si lo conservaba.
+function retypeEvents(st, events, from, to) {
+  for (const ev of events) {
+    if (from.task !== to.task) { ev.taskId = ''; continue; }
+    const task = to.task === 'prep' && ev.taskId ? st.tasks.find((t) => t.id === ev.taskId) : null;
+    if (task && task.title === prepTitle(from.prefix, ev.title)) task.title = prepTitle(to.prefix, ev.title);
   }
 }
 
@@ -407,6 +478,12 @@ function migrate(data) {
   // Versión 4 – Subcategorías. Solo valen las que cuelgan de una categoría principal que existe.
   const tops = new Set(out.categories.filter((c) => !c.parentId).map((c) => c.id));
   for (const c of out.categories) if (c.parentId && (!tops.has(c.parentId) || c.parentId === c.id)) c.parentId = '';
+  // Versión 7 – Tipos de evento a gusto de cada persona. Sin ninguno guardado, los de siempre.
+  const typeIds = new Set();
+  out.eventTypes = (Array.isArray(data.eventTypes) ? data.eventTypes : [])
+    .filter((t) => t && typeof t === 'object').map(normEventType)
+    .filter((t) => !typeIds.has(t.id) && typeIds.add(t.id));
+  if (!out.eventTypes.length) out.eventTypes = defaultState().eventTypes;
   out.projects = [];
   let refs = refsOf(out);
   out.projects = (Array.isArray(data.projects) ? data.projects : []).filter(Boolean).map((p) => normProject(p, refs));
@@ -417,10 +494,9 @@ function migrate(data) {
   refs = refsOf(out);
   const rawEvents = (Array.isArray(data.events) ? data.events : []).filter(Boolean);
   out.events = rawEvents.map((e) => normEvent(e, refs)).filter((e) => e.date);
-  // Versión 5 – Cada entrega tiene su tarea. Se repasa siempre, también al importar.
-  linkAllDeliveries(out, new Map(rawEvents.map((e) => [str(e.id), e])));
-  // Los exámenes que ya existían no reciben tarea solos: se crea desde el propio examen si se quiere.
-  checkExamLinks(out);
+  if (from < 5) linkLegacyDeliveries(out, new Map(rawEvents.map((e) => [str(e.id), e])));
+  // Fuera de eso, ningún evento recibe tarea solo al cargar: se crea desde su ficha si se quiere.
+  checkLinks(out);
 
   refs = refsOf(out);
   out.journal = (Array.isArray(data.journal) ? data.journal : []).filter(Boolean).map((j) => normJournal(j, refs)).filter((j) => j.date && (j.text.trim() || j.title));
@@ -625,11 +701,11 @@ function patchTask(st, id, patch) {
   // Al pasar a otro proyecto se coloca al final de sus tareas.
   if (next.projectId !== task.projectId) next.order = nextOrder(st);
   Object.assign(task, next);
-  // La tarea de una entrega pasa sus cambios al evento. La de un examen no, pero no vence después de él.
-  const delivery = deliveryOfTask(st, id);
-  if (delivery) copyToEvent(delivery, task);
-  const exam = examOfTask(st, id);
-  if (exam && task.due > exam.date) task.due = exam.date;
+  // La tarea que es el propio evento le pasa sus cambios. La de prepararlo no, pero no vence después de él.
+  const self = selfEventOf(st, id);
+  if (self) copyToEvent(self, task);
+  const prep = prepEventOf(st, id);
+  if (prep && task.due > prep.date) task.due = prep.date;
   if (!wasDone && task.status === 'done') log(st, 'completed', 'task', task);
   if (wasDone && task.status !== 'done') log(st, 'reopened', 'task', task);
 }
@@ -652,16 +728,15 @@ export function toggleTask(id) {
   if (task) updateTask(id, { status: task.status === 'done' ? 'pending' : 'done' });
 }
 
-// Si es la tarea de una entrega, se va también el evento. Si es la de un examen, el examen se queda.
+// Si la tarea es el propio evento, se va también el evento. Si es la de prepararlo, el evento se queda.
 export function removeTask(id) {
   update((st) => {
     const task = st.tasks.find((t) => t.id === id);
     if (!task) return;
-    const delivery = deliveryOfTask(st, id);
-    const exam = examOfTask(st, id);
+    const self = selfEventOf(st, id);
     dropTask(st, task);
-    if (delivery) dropEvent(st, delivery);
-    if (exam) exam.taskId = '';
+    if (self) dropEvent(st, self);
+    for (const e of st.events) if (e.taskId === id) e.taskId = '';
   });
 }
 
@@ -729,60 +804,52 @@ export function addEvent(data) {
     id = event.id;
     st.events.push(event);
     log(st, 'created', 'event', event);
-    if (event.type === 'delivery') {
-      const task = newDeliveryTask(st, event);
-      event.taskId = task.id;
-      log(st, 'created', 'task', task);
-    }
-    if (event.type === 'exam') newStudyTask(st, event);
+    attachTask(st, event);
   });
   return id;
 }
 
-// Al cambiar de tipo, la tarea que tuviera se queda como una tarea más y, si pasa a ser una entrega o un
-// examen, se le crea la suya. Un examen cuya tarea se borró no la recupera al editarlo.
+// Al pasar a un tipo que crea otra clase de tarea, la que tuviera se queda como una tarea más y se le crea
+// la nueva. Entre tipos que crean la misma, conserva la suya. Un evento sin tarea no la recupera al
+// editarlo: se crea desde su ficha.
 export function updateEvent(id, patch) {
   update((st) => {
     const event = st.events.find((e) => e.id === id);
     if (!event) return;
     const before = { ...event };
+    const typeBefore = typeIn(st, before.type);
     const next = normEvent({ ...event, ...patch, taskId: event.taskId }, refsOf(st));
     if (!next.date) return;
-    const retyped = next.type !== before.type;
-    if (retyped) next.taskId = '';
+    const remode = typeIn(st, next.type).task !== typeBefore.task;
+    if (remode) next.taskId = '';
     Object.assign(event, next);
-    let task = event.taskId ? st.tasks.find((t) => t.id === event.taskId) : null;
-    if (event.type === 'exam') {
-      if (retyped) newStudyTask(st, event);
-      else if (task) followExam(st, task, before, event);
-      return;
+    if (remode) { attachTask(st, event); return; }
+    const task = event.taskId ? st.tasks.find((t) => t.id === event.taskId) : null;
+    if (!task) return;
+    if (modeOf(st, event) === 'prep') followEvent(st, task, before, event, typeBefore.prefix);
+    if (modeOf(st, event) === 'self') {
+      const project = task.projectId;
+      copyToTask(task, event);
+      if (task.projectId !== project) task.order = nextOrder(st);
     }
-    if (event.type !== 'delivery') return;
-    if (!task) {
-      task = newDeliveryTask(st, event);
-      event.taskId = task.id;
-      log(st, 'created', 'task', task);
-    }
-    const project = task.projectId;
-    copyToTask(task, event);
-    if (task.projectId !== project) task.order = nextOrder(st);
   });
 }
 
-// La tarea para estudiar un examen que no la tiene: se borró o el examen es de antes de la versión 1.4.
-export function addStudyTask(eventId) {
+// La tarea de un evento que no la tiene: se borró la de prepararlo, el evento es de antes de que su tipo
+// la creara o su tipo ha cambiado lo que crea.
+export function addEventTask(eventId) {
   let id = null;
   update((st) => {
     const event = st.events.find((e) => e.id === eventId);
-    if (!event || event.type !== 'exam') return;
+    if (!event) return;
     const task = event.taskId ? st.tasks.find((t) => t.id === event.taskId) : null;
-    id = (task || newStudyTask(st, event)).id;
+    id = (task || attachTask(st, event))?.id || null;
   });
   return id;
 }
 
-// Una entrega y su tarea son lo mismo: al borrar una se borra la otra. Al borrar un examen se borra
-// también su tarea para estudiarlo, que ya no tendría sentido.
+// El evento que es una tarea y su tarea son lo mismo: al borrar uno se borra el otro. Al borrar un evento
+// se borra también su tarea para prepararlo, que ya no tendría sentido.
 export function removeEvent(id) {
   update((st) => {
     const event = st.events.find((e) => e.id === id);
@@ -1030,6 +1097,53 @@ export function removeCategory(id) {
     for (const list of [st.tasks, st.projects, st.events, st.journal]) {
       for (const item of list) if (gone.has(item.categoryId)) item.categoryId = to;
     }
+  });
+}
+
+// ---------- Tipos de evento ----------
+export function addEventType(data) {
+  let id = null;
+  update((st) => {
+    const order = Math.max(-1, ...st.eventTypes.map((t) => t.order)) + 1;
+    const type = normEventType({ ...data, id: uid(), order }, order);
+    id = type.id;
+    st.eventTypes.push(type);
+  });
+  return id;
+}
+
+// Los nuevos cambios valen para los eventos nuevos; con los que ya existen pasa lo de `retypeEvents`.
+export function updateEventType(id, patch) {
+  update((st) => {
+    const type = st.eventTypes.find((t) => t.id === id);
+    if (!type) return;
+    const before = { ...type };
+    Object.assign(type, normEventType({ ...type, ...patch, id, order: type.order }, type.order));
+    retypeEvents(st, st.events.filter((e) => e.type === id), before, type);
+  });
+}
+
+export function moveEventType(id, dir) {
+  update((st) => {
+    const list = sortedTypes(st);
+    const i = list.findIndex((t) => t.id === id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    list.forEach((t, idx) => { t.order = idx; });
+  });
+}
+
+// Siempre queda al menos uno. Los eventos del tipo que se va pasan al tipo `toId`.
+export function removeEventType(id, toId) {
+  update((st) => {
+    const type = st.eventTypes.find((t) => t.id === id);
+    const to = st.eventTypes.find((t) => t.id === toId && t.id !== id);
+    if (!type || !to) return;
+    const events = st.events.filter((e) => e.type === id);
+    st.eventTypes = st.eventTypes.filter((t) => t.id !== id);
+    for (const e of events) e.type = to.id;
+    retypeEvents(st, events, type, to);
   });
 }
 

@@ -1,15 +1,15 @@
-// Ajustes: nombre, apariencia, categorías, copia de los datos e instalación.
+// Ajustes: nombre, apariencia, categorías, tipos de evento, copia de los datos e instalación.
 
 import { esc, icon, confirmDialog, toast, downloadText, plural } from '../ui.js';
 import {
-  getState, setSetting, moveCategory, removeCategory, exportJSON, importJSON, resetAll,
-  safetyCopies, discardSafetyCopy, storageInfo, hasSaveError, PRIORITY_LABEL,
+  getState, setSetting, moveCategory, removeCategory, moveEventType, exportJSON, importJSON, resetAll,
+  safetyCopies, discardSafetyCopy, storageInfo, hasSaveError, prepTitle, PRIORITY_LABEL,
 } from '../store.js';
-import { topCategories, subcategories } from '../query.js';
-import { openCategoryForm } from '../forms.js';
+import { topCategories, subcategories, eventTypes } from '../query.js';
+import { openCategoryForm, openEventTypeForm, openRemoveEventType } from '../forms.js';
 import { todayKey, fmtMoment } from '../dates.js';
 
-export const APP_VERSION = '1.4.0'; // la misma que VERSION en sw.js
+export const APP_VERSION = '1.5.0'; // la misma que VERSION en sw.js
 
 const THEMES = [['auto', 'Como el dispositivo'], ['light', 'Claro'], ['dark', 'Oscuro']];
 
@@ -106,6 +106,30 @@ function categoriesSection() {
   'Sirven para clasificar tareas, proyectos, eventos y entradas del diario, y para filtrar. Cada categoría puede tener subcategorías, como las asignaturas dentro de Estudios, con su propio color y su prioridad.');
 }
 
+// Cada tipo con su color y lo que crea cada evento suyo: ninguna tarea, la propia, o una para prepararlo.
+function eventTypesSection() {
+  const list = eventTypes();
+  const events = getState().events;
+  const uses = (id) => events.filter((e) => e.type === id).length;
+  const creates = (t) => (t.task === 'self' ? 'Es una tarea' : t.task === 'prep' ? `Crea «${prepTitle(t.prefix, '…')}»` : 'Sin tarea');
+  return section('Tipos de evento', 'calendar', `
+    <div class="list">
+      ${list.map((t, i) => `
+        <div class="cat-group">
+          <div class="cat-row">
+            <i class="dot lg" style="--c:var(--c-${t.color})"></i>
+            <span class="cat-name">${esc(t.name)}<small>${esc([creates(t), uses(t.id) ? plural(uses(t.id), 'evento', 'eventos') : 'Sin usar', i === 0 ? 'Se propone al crear' : ''].filter(Boolean).join(' · '))}</small></span>
+            <button class="icon-btn sm" data-type-move="${t.id}" data-dir="-1" aria-label="Subir"${i === 0 ? ' disabled' : ''}>${icon('arrow-up')}</button>
+            <button class="icon-btn sm" data-type-move="${t.id}" data-dir="1" aria-label="Bajar"${i === list.length - 1 ? ' disabled' : ''}>${icon('arrow-down')}</button>
+            <button class="icon-btn sm" data-type-edit="${t.id}" aria-label="Editar ${esc(t.name)}">${icon('edit')}</button>
+            <button class="icon-btn sm" data-type-remove="${t.id}" aria-label="Eliminar ${esc(t.name)}"${list.length === 1 ? ' disabled' : ''}>${icon('trash')}</button>
+          </div>
+        </div>`).join('')}
+    </div>
+    <button class="btn btn-sm" data-type-new>${icon('plus')}<span>Nuevo tipo</span></button>`,
+  'Cada tipo tiene su color en el calendario y decide qué tarea crea cada evento suyo: ninguna, el propio evento, que se marca como hecho (como una entrega), o una tarea para prepararlo (como estudiar un examen). El primero de la lista es el que se propone al crear un evento.', 'tipos');
+}
+
 function dataSection() {
   const st = getState();
   const { bytes } = storageInfo();
@@ -173,6 +197,7 @@ export function render(ctx) {
       ${guideSection()}
       ${sprintsSection(s.useSprints !== false)}
       ${categoriesSection()}
+      ${eventTypesSection()}
       ${dataSection()}
 
       ${section('Instalar', 'phone', ctx.standalone
@@ -219,6 +244,11 @@ export function mount(root, ctx) {
     const ok = await confirmDialog({ title: parent ? 'Eliminar subcategoría' : 'Eliminar categoría', message });
     if (ok) removeCategory(cat.id);
   }));
+
+  root.querySelector('[data-type-new]')?.addEventListener('click', () => openEventTypeForm());
+  root.querySelectorAll('[data-type-edit]').forEach((b) => b.addEventListener('click', () => openEventTypeForm({ id: b.dataset.typeEdit })));
+  root.querySelectorAll('[data-type-move]').forEach((b) => b.addEventListener('click', () => moveEventType(b.dataset.typeMove, Number(b.dataset.dir))));
+  root.querySelectorAll('[data-type-remove]').forEach((b) => b.addEventListener('click', () => openRemoveEventType(b.dataset.typeRemove)));
 
   root.querySelector('[data-export]')?.addEventListener('click', () => {
     downloadText(`lifeline-${todayKey()}.json`, exportJSON());

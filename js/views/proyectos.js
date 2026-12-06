@@ -8,7 +8,7 @@ import {
 } from '../store.js';
 import {
   projectOf, projectStats, projectTasks, projectEvents, projectActivity, projectJournal, journalHeading,
-  byManual, isOpen, isLateDelivery, PRIORITY_RANKING,
+  byManual, isOpen, isEventLate, PRIORITY_RANKING,
 } from '../query.js';
 import { taskRow, eventRow, emptyState, progressBar, categoryChip, tagChips, statusBadge, priorityChip, activityRow } from '../components.js';
 import { sortable } from '../drag.js';
@@ -76,9 +76,10 @@ function detailView(p, ctx) {
   const open = tasks.filter(isOpen).sort(byManual);
   const done = tasks.filter((t) => !isOpen(t)).sort((a, b) => b.completedAt.localeCompare(a.completedAt));
   const events = projectEvents(p.id);
-  // Una entrega vencida sin entregar sigue pendiente: va arriba, no con los pasados.
-  const upcoming = events.filter((e) => e.date >= todayKey() || isLateDelivery(e));
-  const past = events.filter((e) => e.date < todayKey() && !isLateDelivery(e)).reverse();
+  // Un evento que es una tarea y venció sin hacerla, como una entrega sin entregar, sigue pendiente: va
+  // arriba, no con los pasados.
+  const upcoming = events.filter((e) => e.date >= todayKey() || isEventLate(e));
+  const past = events.filter((e) => e.date < todayKey() && !isEventLate(e)).reverse();
   const entries = p.entries.slice().sort((a, b) => b.at.localeCompare(a.at));
   const activity = projectActivity(p.id);
   const diary = projectJournal(p.id);

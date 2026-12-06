@@ -2,8 +2,8 @@
 // las tareas con fecha límite y una anotación libre por día.
 
 import { esc, icon } from '../ui.js';
-import { getState, setDayNote, setSetting, EVENT_TYPE_COLOR, EVENT_TYPE_LABEL } from '../store.js';
-import { dayIndex, eventsOn, tasksOn, isOpen, journalOn, journalHeading, deliveryState, isDelivered } from '../query.js';
+import { getState, setDayNote, setSetting } from '../store.js';
+import { dayIndex, eventsOn, tasksOn, isOpen, journalOn, journalHeading, eventState, isEventDone, typeOf, eventTypes } from '../query.js';
 import { taskRow, eventRow } from '../components.js';
 import {
   todayKey, addDays, addMonths, monthOf, monthWeeks, weekDays, isoWeek, diffDays,
@@ -13,9 +13,9 @@ import {
 const MODES = [['month', 'Mes'], ['week', 'Semana'], ['day', 'Día']];
 const DOW = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
 
-// Una entrega ya entregada se ve tachada, como una tarea hecha.
+// Un evento que es una tarea, ya hecha, se ve tachado, como una tarea hecha.
 const eventChip = (e, tag = 'span') => `
-  <${tag} class="cal-chip ${isDelivered(e) ? 'done' : ''}"${tag === 'button' ? ` data-act="open-event" data-id="${e.id}"` : ''} style="--c:var(--c-${EVENT_TYPE_COLOR[e.type]})" title="${esc([EVENT_TYPE_LABEL[e.type], deliveryState(e)].filter(Boolean).join(' · '))}">
+  <${tag} class="cal-chip ${isEventDone(e) ? 'done' : ''}"${tag === 'button' ? ` data-act="open-event" data-id="${e.id}"` : ''} style="--c:var(--c-${typeOf(e).color})" title="${esc([typeOf(e).name, eventState(e)].filter(Boolean).join(' · '))}">
     ${e.start ? `<b>${e.start}</b>` : ''}<span>${esc(e.title)}</span>
   </${tag}>`;
 
@@ -44,7 +44,7 @@ function monthView(ctx, index) {
           ${items.length > shown.length ? `<span class="cal-more">${items.length - shown.length} más</span>` : ''}
         </span>
         <span class="cal-dots">
-          ${items.slice(0, 4).map((it) => `<i style="--c:var(--c-${it.e ? EVENT_TYPE_COLOR[it.e.type] : 'blue'})"${(it.t && !isOpen(it.t)) || (it.e && isDelivered(it.e)) ? ' class="off"' : ''}></i>`).join('')}
+          ${items.slice(0, 4).map((it) => `<i style="--c:var(--c-${it.e ? typeOf(it.e).color : 'blue'})"${(it.t && !isOpen(it.t)) || (it.e && isEventDone(it.e)) ? ' class="off"' : ''}></i>`).join('')}
         </span>
       </button>`;
   }).join('');
@@ -55,12 +55,9 @@ function monthView(ctx, index) {
         <div class="cal-dow">${DOW.map((d) => `<span>${d}</span>`).join('')}</div>
         <div class="cal-grid">${cells}</div>
         <div class="legend">
-          <span><i class="dot" style="--c:var(--c-indigo)"></i>Evento</span>
-          <span><i class="dot" style="--c:var(--c-teal)"></i>Cita</span>
-          <span><i class="dot" style="--c:var(--c-coral)"></i>Examen</span>
-          <span><i class="dot" style="--c:var(--c-amber)"></i>Entrega</span>
-          <span><i class="dot" style="--c:var(--c-pink)"></i>Fecha importante</span>
+          ${eventTypes().map((t) => `<span><i class="dot" style="--c:var(--c-${t.color})"></i>${esc(t.name)}</span>`).join('')}
           <span><i class="dot" style="--c:var(--c-blue)"></i>Tarea</span>
+          <a class="legend-edit" href="#/ajustes/tipos">Editar tipos</a>
         </div>
       </section>
       ${dayPanel(day)}

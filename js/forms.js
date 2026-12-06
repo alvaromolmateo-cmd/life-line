@@ -1,17 +1,18 @@
 // Formularios en modal para crear y editar tareas, eventos, proyectos y categorías,
 // el menú «Añadir» y el paso de organizar lo apuntado en la bandeja de entrada.
 
-import { esc, icon, openModal, closeModal, modalHeader, confirmDialog, openMenu, toast } from './ui.js';
+import { esc, icon, openModal, closeModal, modalHeader, confirmDialog, openMenu, toast, plural } from './ui.js';
 import {
-  getState, addTask, updateTask, removeTask, addEvent, updateEvent, removeEvent, addStudyTask, studyTitle,
+  getState, addTask, updateTask, removeTask, addEvent, updateEvent, removeEvent, addEventTask, prepTitle,
   addProject, updateProject, removeProject, addProjectEntry, addInbox, removeInbox,
   addCategory, updateCategory, setTaskSprint, addJournal, updateJournal, removeJournal,
+  addEventType, updateEventType, removeEventType,
   TASK_STATUSES, TASK_STATUS_LABEL, PRIORITIES, PRIORITY_LABEL, PROJECT_STATUSES, PROJECT_STATUS_LABEL,
-  EVENT_TYPES, EVENT_TYPE_LABEL, ENTRY_KINDS, ENTRY_KIND_LABEL, COLORS, COLOR_LABEL,
+  ENTRY_KINDS, ENTRY_KIND_LABEL, COLORS, COLOR_LABEL,
 } from './store.js';
 import {
   categories, categoryPath, topCategories, taskOf, eventOf, projectOf, categoryOf, journalOf, upcomingSprints, taskSprint, thisWeek, sprintsOn, byTime,
-  deliveryTask, taskDelivery, studyTask, taskExam, isOpen, isOverdue,
+  eventTypes, eventTypeOf, typeOf, eventTask, taskEvent, isOpen, isOverdue,
 } from './query.js';
 import { todayKey, addDays, fmtWeekRange, fmtShort, fmtLong, cap } from './dates.js';
 
@@ -39,6 +40,19 @@ const sprintField = (value) => {
 };
 
 const readForm = (form) => Object.fromEntries(new FormData(form).entries());
+
+// Muestras de color para elegir uno: categorías y tipos de evento.
+const colorField = (value) => `
+  <div class="field">
+    <span class="field-label">Color</span>
+    <div class="swatches">
+      ${COLORS.map((c) => `
+        <label class="swatch" style="--c:var(--c-${c})" title="${COLOR_LABEL[c]}">
+          <input type="radio" name="color" value="${c}"${c === value ? ' checked' : ''}>
+          <span aria-hidden="true"></span><span class="sr-only">${COLOR_LABEL[c]}</span>
+        </label>`).join('')}
+    </div>
+  </div>`;
 
 export function formModal({ title, sub = '', body, saveText = 'Guardar', onSave, onDelete, onMount, size = '' }) {
   openModal({
@@ -87,23 +101,26 @@ export function openTaskForm({ id = null, defaults = {}, onSaved } = {}) {
   const v = { title: '', notes: '', status: 'pending', priority: 'normal', due: '', categoryId: '', projectId: '', tags: [], ...defaults, ...(task || {}) };
   if (!task && !defaults.priority && subPriority(v.categoryId)) v.priority = subPriority(v.categoryId);
   const sprintBefore = task ? (taskSprint(task.id)?.id || '') : (defaults.sprintId || '');
-  // La tarea de una entrega comparte título, notas, fecha, categoría y proyecto con su evento.
-  const delivery = task ? taskDelivery(task) : null;
-  // La de estudiar un examen va por su cuenta, pero no puede vencer después del examen.
-  const exam = task && !delivery ? taskExam(task) : null;
+  // La tarea que es el propio evento comparte título, notas, fecha, categoría y proyecto con él.
+  // La de prepararlo va por su cuenta, pero no puede vencer después del evento.
+  const ev = task ? taskEvent(task) : null;
+  const evType = ev ? typeOf(ev) : null;
+  const self = evType?.task === 'self' ? ev : null;
+  const prep = evType?.task === 'prep' ? ev : null;
+  const seeEvent = (e) => `<button type="button" class="btn btn-sm" data-act="open-event" data-id="${e.id}">${icon('calendar')}<span>Ver el evento</span></button>`;
   formModal({
-    title: task ? (delivery ? 'Tarea de una entrega' : exam ? 'Tarea para un examen' : 'Tarea') : 'Nueva tarea',
+    title: task ? (ev ? `Tarea · ${evType.name}` : 'Tarea') : 'Nueva tarea',
     saveText: task ? 'Guardar' : 'Crear tarea',
     body: `
-      ${delivery ? `
+      ${self ? `
         <div class="link-note">
-          <p class="field-hint">Va unida a la entrega del calendario${delivery.start ? `, con hora límite a las ${esc(delivery.start)}` : ''}. Lo que cambies aquí también cambia en el evento, y la fecha límite es el día de la entrega.</p>
-          <button type="button" class="btn btn-sm" data-act="open-event" data-id="${delivery.id}">${icon('calendar')}<span>Ver la entrega</span></button>
+          <p class="field-hint">Es el propio evento del calendario (${esc(evType.name)})${self.start ? `, con hora límite a las ${esc(self.start)}` : ''}. Lo que cambies aquí también cambia en el evento, y la fecha límite es su día.</p>
+          ${seeEvent(self)}
         </div>` : ''}
-      ${exam ? `
+      ${prep ? `
         <div class="link-note">
-          <p class="field-hint">Es para estudiar el examen del ${esc(fmtLong(exam.date))}${exam.start ? ` a las ${esc(exam.start)}` : ''}. Vence ese día como muy tarde, y marcarla no cambia el examen.</p>
-          <button type="button" class="btn btn-sm" data-act="open-event" data-id="${exam.id}">${icon('calendar')}<span>Ver el examen</span></button>
+          <p class="field-hint">Es para preparar «${esc(prep.title)}» (${esc(evType.name)}), el ${esc(fmtLong(prep.date))}${prep.start ? ` a las ${esc(prep.start)}` : ''}. Vence ese día como muy tarde, y marcarla no cambia el evento.</p>
+          ${seeEvent(prep)}
         </div>` : ''}
       ${field('Título', `<input name="title" value="${esc(v.title)}" required autofocus autocomplete="off" placeholder="Qué hay que hacer">`)}
       ${field('Notas', `<textarea name="notes" rows="3" placeholder="Detalles, enlaces, pasos…">${esc(v.notes)}</textarea>`)}
@@ -112,7 +129,7 @@ export function openTaskForm({ id = null, defaults = {}, onSaved } = {}) {
         ${selectField('Prioridad', 'priority', PRIORITIES.map((p) => [p, PRIORITY_LABEL[p]]), v.priority)}
       </div>
       <div class="row2">
-        ${field('Fecha límite', `<input type="date" name="due" value="${esc(v.due)}"${delivery ? ' required' : ''}${exam ? ` max="${exam.date}"` : ''}>`)}
+        ${field('Fecha límite', `<input type="date" name="due" value="${esc(v.due)}"${self ? ' required' : ''}${prep ? ` max="${prep.date}"` : ''}>`)}
         ${categoryField(v.categoryId)}
       </div>
       ${projectField(v.projectId)}
@@ -136,8 +153,8 @@ export function openTaskForm({ id = null, defaults = {}, onSaved } = {}) {
     },
     onDelete: task ? async () => {
       const ok = await confirmDialog({
-        title: delivery ? 'Eliminar entrega' : 'Eliminar tarea',
-        message: `Se eliminará «${esc(task.title)}»${delivery ? ' junto con su entrega del calendario.' : exam ? '. El examen se queda en el calendario.' : '.'}`,
+        title: self ? 'Eliminar tarea y evento' : 'Eliminar tarea',
+        message: `Se eliminará «${esc(task.title)}»${self ? ' junto con su evento del calendario, porque son lo mismo.' : prep ? '. El evento se queda en el calendario.' : '.'}`,
       });
       if (ok) { removeTask(task.id); toast('Tarea eliminada'); } else openTaskForm({ id });
     } : null,
@@ -148,36 +165,45 @@ export function openTaskForm({ id = null, defaults = {}, onSaved } = {}) {
 export function openEventForm({ id = null, defaults = {}, onSaved } = {}) {
   const event = id ? eventOf(id) : null;
   if (id && !event) return;
-  const v = { title: '', type: 'event', date: todayKey(), start: '', end: '', place: '', notes: '', categoryId: '', projectId: '', ...defaults, ...(event || {}) };
-  // Una entrega va unida a su tarea; un examen, a la de estudiarlo (si no se ha borrado).
-  const linked = event ? deliveryTask(event) : null;
-  const study = event ? studyTask(event) : null;
+  const types = eventTypes();
+  const v = { title: '', type: types[0]?.id || '', date: todayKey(), start: '', end: '', place: '', notes: '', categoryId: '', projectId: '', ...defaults, ...(event || {}) };
+  // Según su tipo, el evento es una tarea (como una entrega) o tiene una para prepararlo (como un examen).
+  const task = event ? eventTask(event) : null;
+  const saved = event ? typeOf(event) : null;
   const taskState = (t) => (isOpen(t) ? (isOverdue(t) ? '<b>atrasada</b>' : 'pendiente') : '<b>hecha</b>');
   const seeTask = (t) => `<button type="button" class="btn btn-sm" data-act="open-task" data-id="${t.id}">${icon('check-square')}<span>Ver la tarea</span></button>`;
-  const savedExam = event?.type === 'exam';
+  // Qué pasa con la tarea con el tipo que esté elegido. Se vuelve a pintar al cambiar el tipo o el título.
+  const linkNote = (typeId, title) => {
+    const type = eventTypeOf(typeId);
+    // Con un tipo que crea la misma clase de tarea que el suyo, el evento conserva la que tenga.
+    const keeps = !!event && saved.task === type.task;
+    const loses = task && !keeps ? ' La que tiene ahora se quedará como una tarea más.' : '';
+    if (type.task === 'none') return loses ? `<p class="field-hint">Este tipo no crea tarea.${loses}</p>` : '';
+    if (keeps && task) {
+      return `<p class="field-hint">${type.task === 'self'
+        ? `Su tarea está ${taskState(task)}. Se marca en Tareas cuando esté hecha, y la fecha del evento es su fecha límite.`
+        : `Su tarea para prepararlo está ${taskState(task)}. Marcarla no cambia el evento.`}</p>${seeTask(task)}`;
+    }
+    if (keeps) {
+      // Se borró la de prepararlo, o el evento es de antes de que su tipo creara tarea.
+      return `<p class="field-hint">No tiene tarea${type.task === 'prep' ? ' para prepararlo' : ''}.</p>
+        ${type.id === saved.id ? `<button type="button" class="btn btn-sm" data-make-task>${icon('plus')}<span>Crear la tarea</span></button>` : ''}`;
+    }
+    return `<p class="field-hint">${type.task === 'self'
+      ? 'Se creará una tarea con esta fecha como fecha límite. Es la que se marca como hecha, y pasada la fecha queda atrasada.'
+      : `Se creará la tarea «${esc(prepTitle(type.prefix, title || '…'))}», con el día del evento como fecha límite. Hacerla no cambia el evento.`}${loses}</p>`;
+  };
+  const note0 = linkNote(v.type, v.title.trim());
   formModal({
     title: event ? 'Evento' : 'Nuevo evento',
     saveText: event ? 'Guardar' : 'Crear evento',
     body: `
       ${field('Título', `<input name="title" value="${esc(v.title)}" required autofocus autocomplete="off" placeholder="Qué ocurre">`)}
       <div class="row2">
-        ${selectField('Tipo', 'type', EVENT_TYPES.map((t) => [t, EVENT_TYPE_LABEL[t]]), v.type)}
+        ${selectField('Tipo', 'type', types.map((t) => [t.id, t.name]), v.type)}
         ${field('Fecha', `<input type="date" name="date" value="${esc(v.date)}" required>`)}
       </div>
-      <div class="link-note" data-link="delivery"${v.type === 'delivery' ? '' : ' hidden'}>
-        <p class="field-hint">${linked
-    ? `Su tarea está ${taskState(linked)}. Márcala en Tareas cuando la entregues; la fecha es su fecha límite.`
-    : 'Se creará una tarea con esta fecha como fecha límite. Es la que se marca cuando la entregues, y pasada la fecha queda atrasada.'}</p>
-        ${linked ? seeTask(linked) : ''}
-      </div>
-      <div class="link-note" data-link="exam"${v.type === 'exam' ? '' : ' hidden'}>
-        <p class="field-hint">${study
-    ? `Su tarea para estudiarlo está ${taskState(study)}. Marcarla no cambia el examen.`
-    : savedExam
-      ? 'No tiene tarea para estudiarlo.'
-      : `Se creará la tarea «${esc(studyTitle(v.title.trim() || '…'))}», con el día del examen como fecha límite. Hacerla no tacha el examen.`}</p>
-        ${study ? seeTask(study) : savedExam ? `<button type="button" class="btn btn-sm" data-study>${icon('plus')}<span>Crear la tarea</span></button>` : ''}
-      </div>
+      <div class="link-note" data-link-note${note0 ? '' : ' hidden'}>${note0}</div>
       <div class="row2">
         ${field('Empieza', `<input type="time" name="start" value="${esc(v.start)}">`)}
         ${field('Termina', `<input type="time" name="end" value="${esc(v.end)}">`)}
@@ -194,24 +220,26 @@ export function openEventForm({ id = null, defaults = {}, onSaved } = {}) {
       else addEvent(data);
       onSaved?.();
       if (!event) {
-        toast(data.type === 'delivery' ? 'Entrega creada, con su tarea'
-          : data.type === 'exam' ? 'Examen creado, con su tarea para estudiarlo' : 'Evento creado');
+        const mode = eventTypeOf(data.type).task;
+        toast(mode === 'self' ? 'Evento creado, con su tarea'
+          : mode === 'prep' ? 'Evento creado, con su tarea para prepararlo' : 'Evento creado');
       }
     },
     onMount: (form) => {
-      const notes = form.querySelectorAll('[data-link]');
-      form.elements.type.addEventListener('change', () => {
-        notes.forEach((el) => { el.hidden = el.dataset.link !== form.elements.type.value; });
+      // El aviso sigue al tipo elegido y, en la tarea para prepararlo, al título mientras se escribe.
+      const note = form.querySelector('[data-link-note]');
+      const redraw = () => {
+        const html = linkNote(form.elements.type.value, form.elements.title.value.trim());
+        note.innerHTML = html;
+        note.hidden = !html;
+      };
+      form.elements.type.addEventListener('change', redraw);
+      form.elements.title.addEventListener('input', () => {
+        if (eventTypeOf(form.elements.type.value).task === 'prep') redraw();
       });
-      // El título de la tarea que se va a crear sigue al del examen mientras se escribe.
-      const preview = form.querySelector('[data-link="exam"] .field-hint');
-      if (!study && !savedExam) {
-        form.elements.title.addEventListener('input', () => {
-          preview.textContent = `Se creará la tarea «${studyTitle(form.elements.title.value.trim() || '…')}», con el día del examen como fecha límite. Hacerla no tacha el examen.`;
-        });
-      }
-      form.querySelector('[data-study]')?.addEventListener('click', () => {
-        const taskId = addStudyTask(event.id);
+      note.addEventListener('click', (e) => {
+        if (!e.target.closest('[data-make-task]')) return;
+        const taskId = addEventTask(event.id);
         if (!taskId) return;
         toast('Tarea creada');
         openTaskForm({ id: taskId });
@@ -219,8 +247,8 @@ export function openEventForm({ id = null, defaults = {}, onSaved } = {}) {
     },
     onDelete: event ? async () => {
       const ok = await confirmDialog({
-        title: linked ? 'Eliminar entrega' : study ? 'Eliminar examen' : 'Eliminar evento',
-        message: `Se eliminará «${esc(event.title)}»${linked ? ' junto con su tarea' : study ? ' junto con su tarea para estudiarlo' : ''}.`,
+        title: 'Eliminar evento',
+        message: `Se eliminará «${esc(event.title)}»${!task ? '' : saved.task === 'self' ? ' junto con su tarea, porque son lo mismo' : ' junto con su tarea para prepararlo'}.`,
       });
       if (ok) { removeEvent(event.id); toast('Evento eliminado'); } else openEventForm({ id });
     } : null,
@@ -344,16 +372,7 @@ export function openCategoryForm({ id = null, parentId = '' } = {}) {
         ${selectField('Prioridad', 'priority', PRIORITIES.slice().reverse().map((p) => [p, PRIORITY_LABEL[p]]), v.priority)}
         <p class="field-hint prio-hint">Ordena las subcategorías y se propone a las tareas nuevas que la usen.</p>
       </div>
-      <div class="field">
-        <span class="field-label">Color</span>
-        <div class="swatches">
-          ${COLORS.map((c) => `
-            <label class="swatch" style="--c:var(--c-${c})" title="${COLOR_LABEL[c]}">
-              <input type="radio" name="color" value="${c}"${c === v.color ? ' checked' : ''}>
-              <span aria-hidden="true"></span><span class="sr-only">${COLOR_LABEL[c]}</span>
-            </label>`).join('')}
-        </div>
-      </div>`,
+      ${colorField(v.color)}`,
     onSave: (data) => {
       const payload = { ...data, parentId: data.parentId ?? v.parentId };
       if (cat) updateCategory(cat.id, payload);
@@ -362,6 +381,126 @@ export function openCategoryForm({ id = null, parentId = '' } = {}) {
     onMount: (form) => {
       form.elements.parentId?.addEventListener('change', () => {
         form.querySelector('[data-prio]').hidden = !form.elements.parentId.value;
+      });
+    },
+  });
+}
+
+// ---------- Tipo de evento ----------
+// Nombre, color y qué tarea crea cada evento suyo. Ver «Eventos con tarea» en store.js.
+const TASK_MODE_OPTIONS = [
+  ['none', 'Ninguna', 'El evento solo marca el día en el calendario. Como una cita.'],
+  ['self', 'El propio evento', 'El evento es también una tarea: aparece en Tareas, se marca como hecha y, si pasa el día sin hacerla, queda atrasada. Lo que cambies en uno cambia en el otro. Como una entrega.'],
+  ['prep', 'Una tarea para prepararlo', 'Una tarea aparte, con el día del evento como fecha límite. Hacerla no cambia el evento. Como estudiar un examen.'],
+];
+
+export function openEventTypeForm({ id = null } = {}) {
+  const type = id ? getState().eventTypes.find((t) => t.id === id) : null;
+  if (id && !type) return;
+  const v = { name: '', color: 'indigo', task: 'none', prefix: '', doneLabel: 'Hecho', lateLabel: 'Sin hacer', ...(type || {}) };
+  // Un principio de título para empezar, mientras el tipo no tenga uno suyo.
+  if (v.task !== 'prep' && !v.prefix) v.prefix = 'Preparar:';
+  const events = type ? getState().events.filter((e) => e.type === type.id) : [];
+  const linked = events.filter((e) => e.taskId).length;
+  // Lo que pasa con los eventos que ya existen si se cambia la tarea que crea el tipo.
+  const warning = (mode) => {
+    if (!type || mode === type.task || !events.length) return '';
+    const parts = [];
+    if (linked) {
+      parts.push(linked === 1
+        ? 'La tarea que ya tiene uno de sus eventos se quedará como una tarea más, sin unir al evento.'
+        : `Las ${linked} tareas que ya tienen sus eventos se quedarán como tareas sueltas, sin unir a ellos.`);
+    }
+    if (mode !== 'none') parts.push(`${events.length === 1 ? 'El evento que ya existe no la crea solo' : `Los ${events.length} eventos que ya existen no la crean solos`}: se crea desde su ficha con «Crear la tarea». Los nuevos la crearán al guardarlos.`);
+    return parts.join(' ');
+  };
+  const example = (prefix) => `Así: «${prepTitle(prefix.trim(), 'Título del evento')}»`;
+  formModal({
+    title: type ? 'Tipo de evento' : 'Nuevo tipo de evento',
+    saveText: type ? 'Guardar' : 'Crear tipo',
+    body: `
+      ${field('Nombre', `<input name="name" value="${esc(v.name)}" required autofocus autocomplete="off" maxlength="40" placeholder="Por ejemplo, Trabajo">`)}
+      ${colorField(v.color)}
+      <div class="field">
+        <span class="field-label">Tarea que crea cada evento</span>
+        <div class="mode-list">
+          ${TASK_MODE_OPTIONS.map(([mode, label, hint]) => `
+            <label class="mode-option">
+              <input type="radio" name="task" value="${mode}"${mode === v.task ? ' checked' : ''}>
+              <span>${label}<small>${hint}</small></span>
+            </label>`).join('')}
+        </div>
+      </div>
+      <div class="form-group" data-for-mode="prep"${v.task === 'prep' ? '' : ' hidden'}>
+        ${field('El título de la tarea empieza por', `<input name="prefix" value="${esc(v.prefix)}" autocomplete="off" maxlength="40" placeholder="Nada: el mismo título que el evento">`)}
+        <p class="field-hint" data-example>${esc(example(v.prefix))}</p>
+      </div>
+      <div class="form-group" data-for-mode="self"${v.task === 'self' ? '' : ' hidden'}>
+        <div class="row2">
+          ${field('Si está hecho', `<input name="doneLabel" value="${esc(v.doneLabel)}" autocomplete="off" maxlength="24" placeholder="Hecho">`)}
+          ${field('Si vence sin hacer', `<input name="lateLabel" value="${esc(v.lateLabel)}" autocomplete="off" maxlength="24" placeholder="Sin hacer">`)}
+        </div>
+        <p class="field-hint">Así se marca el evento en el calendario, en su ficha y en los registros. Una entrega dice «Entregada» y «Sin entregar».</p>
+      </div>
+      <p class="notice" data-warning hidden></p>`,
+    onSave: (data) => {
+      if (type) updateEventType(type.id, data);
+      else {
+        addEventType(data);
+        toast('Tipo de evento creado');
+      }
+    },
+    onMount: (form) => {
+      const warn = form.querySelector('[data-warning]');
+      const sync = () => {
+        const mode = form.elements.task.value;
+        form.querySelectorAll('[data-for-mode]').forEach((el) => { el.hidden = el.dataset.forMode !== mode; });
+        warn.textContent = warning(mode);
+        warn.hidden = !warn.textContent;
+      };
+      form.querySelectorAll('[name="task"]').forEach((r) => r.addEventListener('change', sync));
+      const shown = form.querySelector('[data-example]');
+      form.elements.prefix.addEventListener('input', () => { shown.textContent = example(form.elements.prefix.value); });
+    },
+  });
+}
+
+// Al eliminar un tipo, sus eventos pasan al que se elija. Siempre queda al menos uno.
+export async function openRemoveEventType(id) {
+  const type = getState().eventTypes.find((t) => t.id === id);
+  const others = eventTypes().filter((t) => t.id !== id);
+  if (!type || !others.length) return;
+  const events = getState().events.filter((e) => e.type === id);
+  if (!events.length) {
+    const ok = await confirmDialog({ title: 'Eliminar tipo de evento', message: `Se eliminará «${esc(type.name)}». No tiene eventos.` });
+    if (ok) { removeEventType(id, others[0].id); toast('Tipo eliminado'); }
+    return;
+  }
+  const linked = events.filter((e) => e.taskId).length;
+  const warning = (toId) => {
+    const to = eventTypeOf(toId);
+    if (!linked || to.task === type.task) return '';
+    return linked === 1
+      ? `«${to.name}» crea otra clase de tarea: la que ya tiene uno de los eventos se quedará como una tarea más.`
+      : `«${to.name}» crea otra clase de tarea: las ${linked} que ya tienen los eventos se quedarán como tareas sueltas.`;
+  };
+  formModal({
+    size: 'sm',
+    title: 'Eliminar tipo de evento',
+    saveText: 'Eliminar',
+    body: `
+      <p class="muted">Se eliminará «${esc(type.name)}». ${events.length === 1 ? 'Su evento se conserva y pasa a otro tipo.' : `Sus ${plural(events.length, 'evento', 'eventos')} se conservan y pasan a otro tipo.`}</p>
+      ${selectField(events.length === 1 ? 'Pasa a ser' : 'Pasan a ser', 'to', others.map((t) => [t.id, t.name]), others[0].id)}
+      <p class="notice" data-warning${warning(others[0].id) ? '' : ' hidden'}>${esc(warning(others[0].id))}</p>`,
+    onSave: ({ to }) => {
+      removeEventType(id, to);
+      toast('Tipo eliminado');
+    },
+    onMount: (form) => {
+      const warn = form.querySelector('[data-warning]');
+      form.elements.to.addEventListener('change', () => {
+        warn.textContent = warning(form.elements.to.value);
+        warn.hidden = !warn.textContent;
       });
     },
   });
@@ -448,10 +587,19 @@ function openEntryForm({ text = '', onSaved } = {}) {
 }
 
 // ---------- Menú «Añadir» ----------
+// «Cita, examen, entrega o fecha importante»: los tipos de evento, sin el primero, que es el evento sin
+// más. Las siglas («TFG») se quedan como están.
+function eventTypesHint() {
+  const lower = (n) => (/^\p{Lu}\p{Ll}/u.test(n) ? n[0].toLowerCase() + n.slice(1) : n);
+  const names = eventTypes().slice(1).map((t, i) => (i ? lower(t.name) : t.name));
+  if (!names.length) return 'Algo que ocurre un día concreto';
+  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} o ${names.at(-1)}`;
+}
+
 export function openQuickAdd(anchor, defaults = {}) {
   openMenu(anchor, [
     { label: 'Tarea', hint: 'Algo que hay que hacer', icon: 'check-square', color: 'blue', onClick: () => openTaskForm({ defaults }) },
-    { label: 'Evento', hint: 'Cita, examen, entrega o fecha importante', icon: 'calendar', color: 'indigo', onClick: () => openEventForm({ defaults }) },
+    { label: 'Evento', hint: eventTypesHint(), icon: 'calendar', color: 'indigo', onClick: () => openEventForm({ defaults }) },
     { label: 'Proyecto', hint: 'Un objetivo con varias tareas', icon: 'folder', color: 'violet', onClick: () => openProjectForm({}) },
     { label: 'Entrada del diario', hint: 'Lo que ha pasado y cómo lo has vivido', icon: 'book', color: 'pink', onClick: () => openJournalForm({ defaults: defaults.date ? { date: defaults.date } : {} }) },
     { label: 'Apunte rápido', hint: 'A la bandeja, para organizarlo después', icon: 'inbox', color: 'teal', onClick: () => openCaptureForm() },

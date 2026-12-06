@@ -1,7 +1,7 @@
 // Consultas sobre el estado: listas ordenadas, índices por día, progreso de proyectos y buscador global.
 // Solo leen; los cambios pasan siempre por las acciones de store.js.
 
-import { getState, EVENT_TYPE_LABEL, ENTRY_KIND_LABEL, PROJECT_STATUS_LABEL } from './store.js';
+import { getState, ENTRY_KIND_LABEL, PROJECT_STATUS_LABEL } from './store.js';
 import { todayKey, fmtRelative, fmtLong, fmtWeekRange, weekStart, diffDays, isoWeek, cap } from './dates.js';
 
 const PRIORITY_ORDER = { high: 0, normal: 1, low: 2 };
@@ -59,20 +59,28 @@ export const eventsOn = (key) => getState().events.filter((e) => e.date === key)
 
 export const upcomingEvents = (from = todayKey()) => getState().events.filter((e) => e.date >= from).sort(byTime);
 
-// Entregas: un evento con su tarea, que es la que se marca. Su fecha es la fecha límite de la tarea:
-// pasado ese día sin hacerla, la tarea queda atrasada y la entrega, sin entregar.
-export const isDelivery = (e) => e.type === 'delivery';
-export const deliveryTask = (e) => (isDelivery(e) && e.taskId ? taskOf(e.taskId) : null);
-export const taskDelivery = (t) => getState().events.find((e) => isDelivery(e) && e.taskId === t.id) || null;
-export const isDelivered = (e) => !!deliveryTask(e) && !isOpen(deliveryTask(e));
-export const isLateDelivery = (e) => isDelivery(e) && !isDelivered(e) && e.date < todayKey();
-// «Entregada», «Sin entregar» si ya venció, o nada.
-export const deliveryState = (e) => (!isDelivery(e) ? '' : isDelivered(e) ? 'Entregada' : isLateDelivery(e) ? 'Sin entregar' : '');
+// ---------- Tipos de evento ----------
+// En el orden que elige cada persona. El primero es el que se propone al crear un evento y el evento sin
+// más: no lleva etiqueta con su tipo.
+const NO_TYPE = { id: '', name: 'Evento', color: 'indigo', task: 'none', prefix: '', doneLabel: 'Hecho', lateLabel: 'Sin hacer' };
+export const eventTypes = () => getState().eventTypes.slice().sort((a, b) => a.order - b.order);
+export const eventTypeOf = (id) => getState().eventTypes.find((t) => t.id === id) || eventTypes()[0] || NO_TYPE;
+export const typeOf = (e) => eventTypeOf(e.type);
+export const isPlainType = (id) => eventTypes()[0]?.id === id;
 
-// Exámenes: cada uno puede tener su tarea para estudiarlo, que es una tarea más (ver store.js).
-export const isExam = (e) => e.type === 'exam';
-export const studyTask = (e) => (isExam(e) && e.taskId ? taskOf(e.taskId) : null);
-export const taskExam = (t) => getState().events.find((e) => isExam(e) && e.taskId === t.id) || null;
+// ---------- Eventos con tarea ----------
+// Según su tipo, un evento es una tarea por sí mismo (`self`, como una entrega) o tiene una tarea para
+// prepararlo (`prep`, como estudiar un examen). Ver store.js.
+export const taskMode = (e) => typeOf(e).task;
+export const eventTask = (e) => (taskMode(e) !== 'none' && e.taskId ? taskOf(e.taskId) : null);
+export const taskEvent = (t) => getState().events.find((e) => e.taskId === t.id && taskMode(e) !== 'none') || null;
+// El que es una tarea se marca con ella. Su fecha es la fecha límite de la tarea: pasado ese día sin
+// hacerla, la tarea queda atrasada y el evento, sin hacer.
+export const selfTask = (e) => (taskMode(e) === 'self' ? eventTask(e) : null);
+export const isEventDone = (e) => !!selfTask(e) && !isOpen(selfTask(e));
+export const isEventLate = (e) => !!selfTask(e) && isOpen(selfTask(e)) && e.date < todayKey();
+// Lo que diga su tipo: «Entregada» o «Sin entregar» si ya venció, en una entrega. Si no, nada.
+export const eventState = (e) => (isEventDone(e) ? typeOf(e).doneLabel : isEventLate(e) ? typeOf(e).lateLabel : '');
 
 // Índice por día para pintar calendarios: clave → { events: [...], tasks: [...] }.
 export function dayIndex() {
@@ -81,9 +89,9 @@ export function dayIndex() {
     if (!map.has(key)) map.set(key, { events: [], tasks: [] });
     return map.get(key);
   };
-  // La tarea de una entrega no se pinta aparte: en la cuadrícula ya está su evento. La de estudiar un
-  // examen sí, porque es otra cosa y puede tener otro día.
-  const linked = new Set(getState().events.filter(isDelivery).map((e) => e.taskId).filter(Boolean));
+  // La tarea que es el propio evento no se pinta aparte: en la cuadrícula ya está su evento. La de
+  // prepararlo sí, porque es otra cosa y puede tener otro día.
+  const linked = new Set(getState().events.filter((e) => taskMode(e) === 'self').map((e) => e.taskId).filter(Boolean));
   for (const e of getState().events) slot(e.date).events.push(e);
   for (const t of getState().tasks) if (t.due && !linked.has(t.id)) slot(t.due).tasks.push(t);
   for (const s of map.values()) {
@@ -226,11 +234,11 @@ export function search(text, limit = 8) {
     .map((p) => ({ kind: 'project', id: p.id, title: p.title, icon: 'folder', sub: PROJECT_STATUS_LABEL[p.status] }));
 
   const events = st.events
-    .filter((e) => hit(e.title, e.place, e.notes, EVENT_TYPE_LABEL[e.type], catName(e.categoryId), projName(e.projectId)))
+    .filter((e) => hit(e.title, e.place, e.notes, typeOf(e).name, catName(e.categoryId), projName(e.projectId)))
     .sort((a, b) => byTime(b, a))
     .map((e) => ({
       kind: 'event', id: e.id, title: e.title, icon: 'calendar',
-      sub: [EVENT_TYPE_LABEL[e.type], deliveryState(e), fmtRelative(e.date), e.start].filter(Boolean).join(' · '),
+      sub: [typeOf(e).name, eventState(e), fmtRelative(e.date), e.start].filter(Boolean).join(' · '),
     }));
 
   const journalHits = journal()

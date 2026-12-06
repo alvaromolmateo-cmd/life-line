@@ -2,8 +2,11 @@
 // Las acciones se declaran con `data-act` y las atiende app.js de forma global.
 
 import { esc, icon } from './ui.js';
-import { EVENT_TYPE_LABEL, EVENT_TYPE_COLOR, PRIORITY_LABEL, PROJECT_STATUS_LABEL } from './store.js';
-import { categoryOf, projectOf, isOpen, isOverdue, isDelivered, isLateDelivery, taskDelivery, taskExam, activityLabel, activityIcon, taskSprint, thisWeek, sprintsOn } from './query.js';
+import { PRIORITY_LABEL, PROJECT_STATUS_LABEL } from './store.js';
+import {
+  categoryOf, projectOf, isOpen, isOverdue, isEventDone, isEventLate, taskEvent, typeOf, isPlainType,
+  activityLabel, activityIcon, taskSprint, thisWeek, sprintsOn,
+} from './query.js';
 import { fmtRelative, fmtTimeRange, fmtDayMonth, fmtWeekday, fmtMoment, todayKey, cap } from './dates.js';
 
 export const chip = (text, { color = '', ic = '', cls = '' } = {}) => `
@@ -49,15 +52,14 @@ export const sprintChip = (t) => {
 // Con `sortable` se puede arrastrar para ordenarla entre las de su misma prioridad (ver drag.js).
 export function taskRow(t, { project = true, due = true, category = true, sprint = true, status = true, sortable = false, after = '' } = {}) {
   const done = !isOpen(t);
-  // La tarea de una entrega lo indica, con la hora límite si el evento la tiene.
-  const delivery = taskDelivery(t);
-  // La de estudiar un examen dice cuándo es: a qué hora o, si la tarea vence antes, qué día.
-  const exam = delivery ? null : taskExam(t);
-  const examWhen = !exam ? '' : t.due !== exam.date ? fmtRelative(exam.date).toLowerCase() : exam.start;
+  // La tarea de un evento lo indica con el tipo del evento y cuándo es: a qué hora o, si la tarea vence
+  // antes (la de prepararlo), qué día. La que es el propio evento vence siempre ese día.
+  const ev = taskEvent(t);
+  const evType = ev ? typeOf(ev) : null;
+  const evWhen = !ev ? '' : t.due !== ev.date ? fmtRelative(ev.date).toLowerCase() : ev.start;
   const meta = [
     status && t.status === 'doing' ? chip('En curso', { cls: 'chip-doing' }) : '',
-    delivery ? chip(delivery.start ? `Entrega ${delivery.start}` : 'Entrega', { color: EVENT_TYPE_COLOR.delivery }) : '',
-    exam ? chip(examWhen ? `Examen ${examWhen}` : 'Examen', { color: EVENT_TYPE_COLOR.exam }) : '',
+    ev ? chip(evWhen ? `${evType.name} ${evWhen}` : evType.name, { color: evType.color }) : '',
     due ? dueChip(t) : '',
     sprint ? sprintChip(t) : '',
     project ? projectChip(t.projectId) : '',
@@ -77,14 +79,16 @@ export function taskRow(t, { project = true, due = true, category = true, sprint
 }
 
 // Fila de evento. Con `date` muestra el día además de la hora.
-// Una entrega enseña cómo va su tarea: tachada si ya está hecha, en rojo si venció sin hacerla.
+// El evento que es una tarea enseña cómo va: tachado si ya está hecha, en rojo si venció sin hacerla,
+// con las palabras de su tipo («Entregada», «Sin entregar»).
 export function eventRow(e, { date = false, project = true } = {}) {
-  const color = EVENT_TYPE_COLOR[e.type];
-  const delivered = isDelivered(e);
+  const type = typeOf(e);
+  const color = type.color;
+  const delivered = isEventDone(e);
   const meta = [
-    e.type !== 'event' ? chip(EVENT_TYPE_LABEL[e.type], { color }) : '',
-    delivered ? chip('Entregada', { ic: 'check', cls: 'chip-doing' }) : '',
-    isLateDelivery(e) ? chip('Sin entregar', { cls: 'chip-late' }) : '',
+    isPlainType(e.type) ? '' : chip(type.name, { color }),
+    delivered ? chip(type.doneLabel, { ic: 'check', cls: 'chip-doing' }) : '',
+    isEventLate(e) ? chip(type.lateLabel, { cls: 'chip-late' }) : '',
     e.place ? chip(e.place, { ic: 'pin' }) : '',
     project ? projectChip(e.projectId) : '',
     categoryChip(e.categoryId),
