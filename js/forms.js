@@ -12,7 +12,7 @@ import {
 } from './store.js';
 import {
   categories, categoryPath, topCategories, taskOf, eventOf, projectOf, categoryOf, journalOf, upcomingSprints, taskSprint, thisWeek, sprintsOn, byTime,
-  eventTypes, eventTypeOf, typeOf, eventTask, taskEvent, isOpen, isOverdue,
+  eventTypes, eventTypeOf, typeOf, eventTask, taskEvent, isOpen, isOverdue, isBlocked,
 } from './query.js';
 import { todayKey, addDays, fmtWeekRange, fmtShort, fmtLong, cap } from './dates.js';
 
@@ -128,6 +128,7 @@ export function openTaskForm({ id = null, defaults = {}, onSaved } = {}) {
         ${selectField('Estado', 'status', TASK_STATUSES.map((s) => [s, TASK_STATUS_LABEL[s]]), v.status)}
         ${selectField('Prioridad', 'priority', PRIORITIES.map((p) => [p, PRIORITY_LABEL[p]]), v.priority)}
       </div>
+      <p class="field-hint" data-blocked-hint${v.status === 'blocked' ? '' : ' hidden'}>No depende de ti. Sigue pendiente, pero no cuenta como atrasada aunque pase su fecha límite y se ve aparte, en «Bloqueadas».</p>
       <div class="row2">
         ${field('Fecha límite', `<input type="date" name="due" value="${esc(v.due)}"${self ? ' required' : ''}${prep ? ` max="${prep.date}"` : ''}>`)}
         ${categoryField(v.categoryId)}
@@ -144,6 +145,8 @@ export function openTaskForm({ id = null, defaults = {}, onSaved } = {}) {
       if (!task) toast('Tarea creada');
     },
     onMount: (form) => {
+      const blockedHint = form.querySelector('[data-blocked-hint]');
+      form.elements.status.addEventListener('change', () => { blockedHint.hidden = form.elements.status.value !== 'blocked'; });
       let touched = !!task;
       form.elements.priority.addEventListener('change', () => { touched = true; });
       form.elements.categoryId.addEventListener('change', () => {
@@ -170,7 +173,7 @@ export function openEventForm({ id = null, defaults = {}, onSaved } = {}) {
   // Según su tipo, el evento es una tarea (como una entrega) o tiene una para prepararlo (como un examen).
   const task = event ? eventTask(event) : null;
   const saved = event ? typeOf(event) : null;
-  const taskState = (t) => (isOpen(t) ? (isOverdue(t) ? '<b>atrasada</b>' : 'pendiente') : '<b>hecha</b>');
+  const taskState = (t) => (!isOpen(t) ? '<b>hecha</b>' : isBlocked(t) ? '<b>bloqueada</b>' : isOverdue(t) ? '<b>atrasada</b>' : 'pendiente');
   const seeTask = (t) => `<button type="button" class="btn btn-sm" data-act="open-task" data-id="${t.id}">${icon('check-square')}<span>Ver la tarea</span></button>`;
   // Qué pasa con la tarea con el tipo que esté elegido. Se vuelve a pintar al cambiar el tipo o el título.
   const linkNote = (typeId, title) => {

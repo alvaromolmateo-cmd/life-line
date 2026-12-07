@@ -4,7 +4,7 @@
 import { esc, icon } from './ui.js';
 import { PRIORITY_LABEL, PROJECT_STATUS_LABEL } from './store.js';
 import {
-  categoryOf, projectOf, isOpen, isOverdue, isEventDone, isEventLate, taskEvent, typeOf, isPlainType,
+  categoryOf, projectOf, isOpen, isOverdue, isBlocked, isEventDone, isEventLate, isEventBlocked, taskEvent, typeOf, isPlainType,
   activityLabel, activityIcon, taskSprint, thisWeek, sprintsOn,
 } from './query.js';
 import { fmtRelative, fmtTimeRange, fmtDayMonth, fmtWeekday, fmtMoment, todayKey, cap } from './dates.js';
@@ -29,9 +29,12 @@ export const tagChips = (tags) => (tags || []).map((t) => `<span class="chip chi
 
 export const dueChip = (t) => {
   if (!t.due) return '';
-  const cls = isOverdue(t) ? 'chip-late' : t.due === todayKey() && isOpen(t) ? 'chip-today' : '';
+  const cls = isOverdue(t) ? 'chip-late' : t.due === todayKey() && isOpen(t) && !isBlocked(t) ? 'chip-today' : '';
   return chip(fmtRelative(t.due), { ic: 'calendar', cls });
 };
+
+// Bloqueada: no depende de ti y no cuenta como atrasada. Se marca en todas partes, también en el tablero.
+export const blockedChip = () => chip('Bloqueada', { ic: 'lock', cls: 'chip-blocked' });
 
 export const priorityChip = (priority) => {
   if (priority === 'high') return chip(`Prioridad ${PRIORITY_LABEL.high.toLowerCase()}`, { ic: 'flag', cls: 'chip-high' });
@@ -59,6 +62,7 @@ export function taskRow(t, { project = true, due = true, category = true, sprint
   const evWhen = !ev ? '' : t.due !== ev.date ? fmtRelative(ev.date).toLowerCase() : ev.start;
   const meta = [
     status && t.status === 'doing' ? chip('En curso', { cls: 'chip-doing' }) : '',
+    isBlocked(t) ? blockedChip() : '',
     ev ? chip(evWhen ? `${evType.name} ${evWhen}` : evType.name, { color: evType.color }) : '',
     due ? dueChip(t) : '',
     sprint ? sprintChip(t) : '',
@@ -68,7 +72,7 @@ export function taskRow(t, { project = true, due = true, category = true, sprint
     tagChips(t.tags),
   ].join('');
   return `
-    <div class="task ${done ? 'done' : ''}"${sortable ? ` data-sort-id="${esc(t.id)}" data-sort-group="${t.priority}"` : ''}>
+    <div class="task ${done ? 'done' : ''}${isBlocked(t) ? ' blocked' : ''}"${sortable ? ` data-sort-id="${esc(t.id)}" data-sort-group="${t.priority}"` : ''}>
       <button class="check ${done ? 'on' : ''}" data-act="toggle-task" data-id="${t.id}" aria-pressed="${done}" aria-label="${done ? 'Marcar como pendiente' : 'Marcar como hecha'}">${icon('check')}</button>
       <button class="task-main" data-act="open-task" data-id="${t.id}">
         <span class="task-title">${esc(t.title)}</span>
@@ -88,6 +92,7 @@ export function eventRow(e, { date = false, project = true } = {}) {
   const meta = [
     isPlainType(e.type) ? '' : chip(type.name, { color }),
     delivered ? chip(type.doneLabel, { ic: 'check', cls: 'chip-doing' }) : '',
+    isEventBlocked(e) ? blockedChip() : '',
     isEventLate(e) ? chip(type.lateLabel, { cls: 'chip-late' }) : '',
     e.place ? chip(e.place, { ic: 'pin' }) : '',
     project ? projectChip(e.projectId) : '',

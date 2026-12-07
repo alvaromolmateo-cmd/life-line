@@ -4,7 +4,7 @@ import { esc, icon, openModal, modalHeader, plural, toast } from '../ui.js';
 import { getState, addInbox, toggleWidget, moveWidget, WIDGET_LABEL } from '../store.js';
 import {
   openTasks, eventsOn, tasksOn, upcomingEvents, dayIndex, projectStats, recentActivity,
-  isOpen, isOverdue, byDue, currentSprint, sprintTasks, sprintsOn, journal,
+  isOpen, isOverdue, isBlocked, byDue, currentSprint, sprintTasks, sprintsOn, journal,
 } from '../query.js';
 import { taskRow, eventRow, card, cardLink, emptyState, progressBar, categoryChip, activityRow } from '../components.js';
 import { todayKey, toKey, fmtLong, fmtMonth, fmtRelative, fmtWeekRange, monthWeeks, monthOf, addMonths, diffDays, cap } from '../dates.js';
@@ -20,22 +20,27 @@ function greeting() {
 function widgetHoy() {
   const today = todayKey();
   const events = eventsOn(today);
-  const due = tasksOn(today).filter(isOpen);
+  const due = tasksOn(today).filter((t) => isOpen(t) && !isBlocked(t));
   const late = getState().tasks.filter(isOverdue).sort(byDue);
+  // Las bloqueadas que ya tocaban (vencen hoy o vencieron) se ven aparte, sin contar como atrasadas.
+  const blocked = getState().tasks.filter((t) => isBlocked(t) && t.due && t.due <= today).sort(byDue);
   const doneToday = getState().tasks.filter((t) => !isOpen(t) && t.completedAt && toKey(new Date(t.completedAt)) === today).length;
   const summary = [
     events.length ? plural(events.length, 'evento', 'eventos') : '',
     due.length ? plural(due.length, 'tarea para hoy', 'tareas para hoy') : '',
     late.length ? plural(late.length, 'atrasada', 'atrasadas') : '',
+    blocked.length ? plural(blocked.length, 'bloqueada', 'bloqueadas') : '',
   ].filter(Boolean).join(' · ');
 
-  const body = !events.length && !due.length && !late.length
+  const body = !events.length && !due.length && !late.length && !blocked.length
     ? emptyState('sparkle', 'Día despejado', doneToday ? `Hoy llevas ${plural(doneToday, 'tarea hecha', 'tareas hechas')}.` : 'Sin compromisos ni tareas con fecha para hoy.')
     : `
       ${summary ? `<p class="card-sub">${esc(summary)}</p>` : ''}
       ${events.length ? `<div class="list">${events.map((e) => eventRow(e)).join('')}</div>` : ''}      ${due.length ? `<p class="group-title">Para hoy</p><div class="list">${due.map((t) => taskRow(t, { due: false })).join('')}</div>` : ''}
       ${late.length ? `<p class="group-title late">Atrasadas</p><div class="list">${late.slice(0, 5).map((t) => taskRow(t)).join('')}</div>` : ''}
-      ${late.length > 5 ? `<a class="more-link" href="#/tareas">Ver las ${late.length} atrasadas</a>` : ''}`;
+      ${late.length > 5 ? `<a class="more-link" href="#/tareas">Ver las ${late.length} atrasadas</a>` : ''}
+      ${blocked.length ? `<p class="group-title blocked">Bloqueadas</p><div class="list">${blocked.slice(0, 3).map((t) => taskRow(t)).join('')}</div>` : ''}
+      ${blocked.length > 3 ? `<a class="more-link" href="#/tareas">Ver las ${blocked.length} bloqueadas</a>` : ''}`;
 
   return card({
     title: 'Tu día',
@@ -119,7 +124,9 @@ function widgetSprint() {
 }
 
 function widgetTareas() {
-  const tasks = openTasks();
+  // Las bloqueadas, detrás de las que dependen de ti.
+  const open = openTasks();
+  const tasks = [...open.filter((t) => !isBlocked(t)), ...open.filter(isBlocked)];
   return card({
     title: 'Tareas pendientes',
     ic: 'check-square',

@@ -299,6 +299,9 @@ h1 { font-size: 27px; line-height: 1.2; font-weight: 700; letter-spacing: -.02em
 .chip-high { background: var(--warn-soft); color: var(--warn); }
 .chip-low { background: transparent; box-shadow: inset 0 0 0 1px var(--border); color: var(--muted); }
 .chip-doing { background: var(--ok-soft); color: var(--ok); }
+/* Bloqueada: no depende de ti. Gris, nunca en rojo. */
+.chip-blocked { background: var(--surface-3); color: var(--text-2); }
+.task.blocked .task-title { color: var(--text-2); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c, var(--primary)); flex-shrink: 0; }
 .dot.lg { width: 14px; height: 14px; border-radius: 5px; }
 .badge { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 650; white-space: nowrap; }

@@ -9,7 +9,7 @@ import { topCategories, subcategories, eventTypes } from '../query.js';
 import { openCategoryForm, openEventTypeForm, openRemoveEventType } from '../forms.js';
 import { todayKey, fmtMoment } from '../dates.js';
 
-export const APP_VERSION = '1.5.0'; // la misma que VERSION en sw.js
+export const APP_VERSION = '1.6.0'; // la misma que VERSION en sw.js
 
 const THEMES = [['auto', 'Como el dispositivo'], ['light', 'Claro'], ['dark', 'Oscuro']];
 

@@ -2,7 +2,7 @@
 
 import { esc, icon, confirmDialog, plural, toast, multiline } from '../ui.js';
 import { getState, addTask, addInbox, removeInbox, PRIORITIES, PRIORITY_LABEL } from '../store.js';
-import { openTasks, doneTasks, categories, categoryOf, categoryPath, inCategory, isOverdue } from '../query.js';
+import { openTasks, doneTasks, categories, categoryOf, categoryPath, inCategory, isOverdue, isBlocked } from '../query.js';
 import { taskRow, emptyState } from '../components.js';
 import { todayKey, addDays, toKey, fmtMonth, fmtMoment, monthOf, weekStart } from '../dates.js';
 
@@ -47,11 +47,14 @@ function pendingView(ctx) {
   const tasks = applyFilter(all, f);
   const today = todayKey();
   const soon = addDays(today, 7);
-  const late = tasks.filter(isOverdue);
-  const forToday = tasks.filter((t) => t.due === today);
-  const week = tasks.filter((t) => t.due > today && t.due <= soon);
-  const later = tasks.filter((t) => t.due > soon);
-  const undated = tasks.filter((t) => !t.due);
+  // Las bloqueadas van aparte, al final, sea cual sea su fecha: no dependen de ti.
+  const blocked = tasks.filter(isBlocked);
+  const active = tasks.filter((t) => !isBlocked(t));
+  const late = active.filter(isOverdue);
+  const forToday = active.filter((t) => t.due === today);
+  const week = active.filter((t) => t.due > today && t.due <= soon);
+  const later = active.filter((t) => t.due > soon);
+  const undated = active.filter((t) => !t.due);
 
   const empty = !all.length
     ? emptyState('check-square', 'Nada pendiente', 'Escribe arriba tu primera tarea y pulsa Intro.')
@@ -69,7 +72,8 @@ function pendingView(ctx) {
       ${group('Hoy', forToday)}
       ${group('Próximos 7 días', week)}
       ${group('Más adelante', later)}
-      ${group('Sin fecha', undated)}` : empty}`;
+      ${group('Sin fecha', undated)}
+      ${group('Bloqueadas', blocked, 'blocked')}` : empty}`;
 }
 
 // ---------- Bandeja de entrada ----------
@@ -122,9 +126,11 @@ export function render(ctx) {
   const st = getState();
   const counts = { pendientes: openTasks().length, bandeja: st.inbox.length, hechas: null };
   const late = st.tasks.filter(isOverdue).length;
+  const blocked = st.tasks.filter(isBlocked).length;
   const sub = [
     plural(counts.pendientes, 'tarea pendiente', 'tareas pendientes'),
     late ? plural(late, 'atrasada', 'atrasadas') : '',
+    blocked ? plural(blocked, 'bloqueada', 'bloqueadas') : '',
   ].filter(Boolean).join(' · ');
   return `
     <header class="page-head">

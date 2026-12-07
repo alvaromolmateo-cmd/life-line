@@ -46,7 +46,9 @@ export const taskOf = (id) => getState().tasks.find((t) => t.id === id) || null;
 export const eventOf = (id) => getState().events.find((e) => e.id === id) || null;
 
 export const isOpen = (t) => t.status !== 'done';
-export const isOverdue = (t) => isOpen(t) && t.due && t.due < todayKey();
+// Una tarea bloqueada sigue abierta, pero no depende de ti: no se da por atrasada aunque pase su fecha.
+export const isBlocked = (t) => t.status === 'blocked';
+export const isOverdue = (t) => isOpen(t) && !isBlocked(t) && t.due && t.due < todayKey();
 
 export const openTasks = () => getState().tasks.filter(isOpen).sort(byDue);
 export const doneTasks = () => getState().tasks.filter((t) => !isOpen(t)).sort((a, b) => b.completedAt.localeCompare(a.completedAt));
@@ -78,9 +80,11 @@ export const taskEvent = (t) => getState().events.find((e) => e.taskId === t.id 
 // hacerla, la tarea queda atrasada y el evento, sin hacer.
 export const selfTask = (e) => (taskMode(e) === 'self' ? eventTask(e) : null);
 export const isEventDone = (e) => !!selfTask(e) && !isOpen(selfTask(e));
-export const isEventLate = (e) => !!selfTask(e) && isOpen(selfTask(e)) && e.date < todayKey();
-// Lo que diga su tipo: «Entregada» o «Sin entregar» si ya venció, en una entrega. Si no, nada.
-export const eventState = (e) => (isEventDone(e) ? typeOf(e).doneLabel : isEventLate(e) ? typeOf(e).lateLabel : '');
+export const isEventBlocked = (e) => !!selfTask(e) && isBlocked(selfTask(e));
+export const isEventLate = (e) => !!selfTask(e) && isOverdue(selfTask(e));
+// Lo que diga su tipo: «Entregada» o «Sin entregar» si ya venció, en una entrega. «Bloqueada» si su
+// tarea lo está. Si no, nada.
+export const eventState = (e) => (isEventDone(e) ? typeOf(e).doneLabel : isEventBlocked(e) ? 'Bloqueada' : isEventLate(e) ? typeOf(e).lateLabel : '');
 
 // Índice por día para pintar calendarios: clave → { events: [...], tasks: [...] }.
 export function dayIndex() {
@@ -108,7 +112,8 @@ export function projectStats(id) {
     total: tasks.length,
     done: tasks.length - open.length,
     open,
-    nextDue: open.find((t) => t.due)?.due || '',
+    // Lo siguiente que vence y depende de ti: las bloqueadas no cuentan.
+    nextDue: open.find((t) => t.due && !isBlocked(t))?.due || '',
   };
 }
 
@@ -181,7 +186,7 @@ export function weekLabel(start) {
 // Frase corta para un apunte del historial.
 export function activityLabel(a) {
   const labels = {
-    task: { created: 'Tarea creada', completed: 'Tarea completada', reopened: 'Tarea reabierta', deleted: 'Tarea eliminada' },
+    task: { created: 'Tarea creada', completed: 'Tarea completada', reopened: 'Tarea reabierta', blocked: 'Tarea bloqueada', unblocked: 'Tarea desbloqueada', deleted: 'Tarea eliminada' },
     project: { created: 'Proyecto creado', deleted: 'Proyecto eliminado' },
     event: { created: 'Evento añadido', completed: 'Entrega completada', reopened: 'Entrega reabierta', deleted: 'Evento eliminado' },
     journal: { created: 'Entrada del diario', deleted: 'Entrada del diario eliminada' },
@@ -202,6 +207,7 @@ export function activityIcon(a) {
   if (a.kind === 'event') return a.action === 'completed' ? 'check' : 'calendar';
   if (a.kind === 'sprint') return 'sprint';
   if (a.kind === 'journal') return 'book';
+  if (a.action === 'blocked') return 'lock';
   return a.action === 'completed' ? 'check' : 'check-square';
 }
 
@@ -226,7 +232,7 @@ export function search(text, limit = 8) {
     .sort((a, b) => Number(!isOpen(a)) - Number(!isOpen(b)) || byDue(a, b))
     .map((t) => ({
       kind: 'task', id: t.id, title: t.title, icon: isOpen(t) ? 'check-square' : 'check', done: !isOpen(t),
-      sub: [isOpen(t) ? '' : 'Hecha', t.due ? fmtRelative(t.due) : '', projName(t.projectId)].filter(Boolean).join(' · '),
+      sub: [isOpen(t) ? (isBlocked(t) ? 'Bloqueada' : '') : 'Hecha', t.due ? fmtRelative(t.due) : '', projName(t.projectId)].filter(Boolean).join(' · '),
     }));
 
   const projects = st.projects

@@ -10,8 +10,10 @@ import { isKey, isTime, weekStart, todayKey, addDays, fmtWeekRange, fmtLong } fr
 const STORAGE_KEY = 'lifeline:data';
 export const DATA_VERSION = 7;
 
-export const TASK_STATUSES = ['pending', 'doing', 'done'];
-export const TASK_STATUS_LABEL = { pending: 'Pendiente', doing: 'En curso', done: 'Hecha' };
+// Bloqueada: no depende de ti, como una práctica que el profesor aún no ha abierto. Sigue abierta, pero
+// no se da por atrasada aunque pase su fecha límite y se ve aparte.
+export const TASK_STATUSES = ['pending', 'doing', 'blocked', 'done'];
+export const TASK_STATUS_LABEL = { pending: 'Pendiente', doing: 'En curso', blocked: 'Bloqueada', done: 'Hecha' };
 
 export const PRIORITIES = ['low', 'normal', 'high'];
 export const PRIORITY_LABEL = { low: 'Baja', normal: 'Normal', high: 'Alta' };
@@ -696,6 +698,7 @@ function patchTask(st, id, patch) {
   const task = st.tasks.find((t) => t.id === id);
   if (!task) return;
   const wasDone = task.status === 'done';
+  const wasBlocked = task.status === 'blocked';
   const next = normTask({ ...task, ...patch, order: task.order, completedAt: task.completedAt }, refsOf(st));
   if (!wasDone && next.status === 'done') next.completedAt = now();
   // Al pasar a otro proyecto se coloca al final de sus tareas.
@@ -708,6 +711,8 @@ function patchTask(st, id, patch) {
   if (prep && task.due > prep.date) task.due = prep.date;
   if (!wasDone && task.status === 'done') log(st, 'completed', 'task', task);
   if (wasDone && task.status !== 'done') log(st, 'reopened', 'task', task);
+  if (!wasBlocked && task.status === 'blocked') log(st, 'blocked', 'task', task);
+  if (wasBlocked && !['blocked', 'done'].includes(task.status)) log(st, 'unblocked', 'task', task);
 }
 
 export function updateTask(id, patch) {

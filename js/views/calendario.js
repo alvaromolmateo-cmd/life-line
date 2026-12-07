@@ -3,7 +3,7 @@
 
 import { esc, icon } from '../ui.js';
 import { getState, setDayNote, setSetting } from '../store.js';
-import { dayIndex, eventsOn, tasksOn, isOpen, journalOn, journalHeading, eventState, isEventDone, typeOf, eventTypes } from '../query.js';
+import { dayIndex, eventsOn, tasksOn, isOpen, isBlocked, journalOn, journalHeading, eventState, isEventDone, typeOf, eventTypes } from '../query.js';
 import { taskRow, eventRow } from '../components.js';
 import {
   todayKey, addDays, addMonths, monthOf, monthWeeks, weekDays, isoWeek, diffDays,
@@ -20,8 +20,8 @@ const eventChip = (e, tag = 'span') => `
   </${tag}>`;
 
 const taskChip = (t, tag = 'span') => `
-  <${tag} class="cal-chip task ${isOpen(t) ? '' : 'done'}"${tag === 'button' ? ` data-act="open-task" data-id="${t.id}"` : ''} style="--c:var(--c-blue)" title="Tarea">
-    ${icon(isOpen(t) ? 'check-square' : 'check')}<span>${esc(t.title)}</span>
+  <${tag} class="cal-chip task ${isOpen(t) ? '' : 'done'}"${tag === 'button' ? ` data-act="open-task" data-id="${t.id}"` : ''} style="--c:var(--c-blue)" title="${isBlocked(t) ? 'Tarea bloqueada' : 'Tarea'}">
+    ${icon(isOpen(t) ? (isBlocked(t) ? 'lock' : 'check-square') : 'check')}<span>${esc(t.title)}</span>
   </${tag}>`;
 
 // ---------- Mes ----------

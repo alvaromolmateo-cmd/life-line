@@ -11,7 +11,7 @@ import {
   sprints, sprintOf, sprintForWeek, sprintState, sprintTasks, sprintItems, sprintStats,
   SPRINT_STATE_LABEL, thisWeek, weekLabel, openTasks, taskOf, fold, sprintsOn, PRIORITY_RANKING,
 } from '../query.js';
-import { taskRow, emptyState, progressBar, chip, dueChip, priorityChip } from '../components.js';
+import { taskRow, emptyState, progressBar, chip, dueChip, priorityChip, blockedChip } from '../components.js';
 import { formModal, field, openTaskForm } from '../forms.js';
 import { sortable } from '../drag.js';
 import {
@@ -107,7 +107,8 @@ function openView(s) {
   const today = todayKey();
   // Cada columna, por prioridad y, dentro de cada una, en el orden en que se hayan colocado arrastrándolas.
   const tasks = sprintTasks(s);
-  const pending = tasks.filter((t) => t.status === 'pending');
+  // Las bloqueadas esperan en Pendientes, con su etiqueta.
+  const pending = tasks.filter((t) => t.status === 'pending' || t.status === 'blocked');
   const doing = tasks.filter((t) => t.status === 'doing');
   const done = tasks.filter((t) => t.status === 'done');
 
@@ -251,7 +252,7 @@ function openPicker(sprintId) {
           <span class="check" aria-hidden="true">${icon('check')}</span>
           <span class="pick-body">
             <span class="task-title">${esc(t.title)}</span>
-            <span class="task-meta">${t.status === 'doing' ? chip('En curso', { cls: 'chip-doing' }) : ''}${dueChip(t)}${priorityChip(t.priority)}</span>
+            <span class="task-meta">${t.status === 'doing' ? chip('En curso', { cls: 'chip-doing' }) : ''}${t.status === 'blocked' ? blockedChip() : ''}${dueChip(t)}${priorityChip(t.priority)}</span>
           </span>
         </label>`;
       const count = tasks.filter((t) => chosen.has(t.id)).length;
@@ -416,7 +417,8 @@ export function mount(root, ctx) {
   });
 
   const board = root.querySelector('[data-board]');
-  if (board) sortable(board, { groups: PRIORITY_RANKING, onDrop: ({ id, to, ids }) => moveSprintTask(s.id, id, to, ids) });
+  // Solo cambia el estado al pasar a otra columna: ordenar dentro de Pendientes no desbloquea una tarea.
+  if (board) sortable(board, { groups: PRIORITY_RANKING, onDrop: ({ id, from, to, ids }) => moveSprintTask(s.id, id, from === to ? '' : to, ids) });
 
   root.querySelector('[data-pick]')?.addEventListener('click', () => openPicker(s.id));
   root.querySelector('[data-close-sprint]')?.addEventListener('click', () => openCloseForm(s.id));
@@ -447,6 +449,9 @@ export function mount(root, ctx) {
     openMenu(b, [
       ...(task.status === 'pending' ? [{ label: 'Empezar', hint: 'Pasa a en curso', icon: 'arrow-right', color: 'green', onClick: () => updateTask(task.id, { status: 'doing' }) }] : []),
       ...(task.status === 'doing' ? [{ label: 'Volver a pendientes', hint: 'Lo retomas más adelante', icon: 'arrow-left', color: 'slate', onClick: () => updateTask(task.id, { status: 'pending' }) }] : []),
+      ...(task.status === 'blocked'
+    ? [{ label: 'Desbloquear', hint: 'Ya puedes hacerla: vuelve a pendientes', icon: 'arrow-right', color: 'green', onClick: () => updateTask(task.id, { status: 'pending' }) }]
+    : [{ label: 'Marcar como bloqueada', hint: 'No depende de ti; no cuenta como atrasada', icon: 'lock', color: 'slate', onClick: () => updateTask(task.id, { status: 'blocked' }) }]),
       { label: 'Abrir tarea', hint: 'Fecha, prioridad, proyecto y notas', icon: 'edit', color: 'blue', onClick: () => openTaskForm({ id: task.id }) },
       { label: 'Quitar del sprint', hint: 'La tarea sigue en tu lista', icon: 'x', color: 'coral', onClick: () => removeSprintTask(s.id, task.id) },
     ]);
